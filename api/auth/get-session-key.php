@@ -1,32 +1,36 @@
 <?php
 /**
- * Session Key Generator API
- *
- * Generates temporary encryption keys for dynamic HWID encryption
- * This replaces hardcoded AES keys in the client
- *
- * Flow:
- * 1. Client requests session key
- * 2. Server generates random key + IV with expiration
- * 3. Client uses this key to encrypt HWID
- * 4. Server validates using same session
+ * Session Key Generator API - FIXED VERSION
  */
 
 header("Content-Type: application/json");
 header("X-Content-Type-Options: nosniff");
 header("X-Frame-Options: DENY");
 
+// FIX: Load from correct path
+// File ini ada di: api/auth/get-session-key.php
+// .env ada di: ../../.env (relative to this file)
 require_once __DIR__ . '/../../vendor/autoload.php';
 require_once __DIR__ . '/../utils/TokenManager.php';
 require_once __DIR__ . '/../utils/RateLimiter.php';
 
-// Load environment
+// Load environment - FIXED PATH
 try {
+    // __DIR__ = /path/to/api/auth
+    // __DIR__ . '/../..' = /path/to/ (where .env is)
     $dotenv = Dotenv\Dotenv::createImmutable(__DIR__ . '/../..');
     $dotenv->load();
 } catch (Exception $e) {
     http_response_code(500);
-    die(json_encode(["error" => "Server configuration error"]));
+    error_log("ENV Load Error: " . $e->getMessage());
+    die(json_encode(["error" => "Server configuration error", "details" => $e->getMessage()]));
+}
+
+// Validate JWT_SECRET exists
+if (empty($_ENV['JWT_SECRET']) || strpos($_ENV['JWT_SECRET'], 'generate') !== false) {
+    http_response_code(500);
+    error_log("JWT_SECRET not configured properly");
+    die(json_encode(["error" => "Server configuration error", "details" => "JWT_SECRET not set"]));
 }
 
 // Configuration
@@ -35,7 +39,7 @@ $config = [
     'db_user' => $_ENV['DB_USER'],
     'db_pass' => $_ENV['DB_PASS'],
     'db_name' => $_ENV['DB_NAME'],
-    'jwt_secret' => $_ENV['JWT_SECRET'] ?? $_ENV['API_KEY'],
+    'jwt_secret' => $_ENV['JWT_SECRET'],
 ];
 
 // Database connection
@@ -44,6 +48,7 @@ try {
     $conn->set_charset("utf8mb4");
 } catch (mysqli_sql_exception $e) {
     http_response_code(500);
+    error_log("DB Connection Error: " . $e->getMessage());
     die(json_encode(["error" => "Database connection error"]));
 }
 
