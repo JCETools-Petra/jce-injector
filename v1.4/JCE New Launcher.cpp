@@ -30,6 +30,13 @@
 #pragma comment(lib, "wininet.lib")
 #pragma comment(lib, "user32.lib")
 
+// CURL Libraries - Required for HTTP requests
+#pragma comment(lib, "libcurl.lib")
+#pragma comment(lib, "wldap32.lib")
+#pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "crypt32.lib")
+#pragma comment(lib, "normaliz.lib")
+
 // =================================================================================
 // PEB Structure Definition for Anti-Debugging
 // =================================================================================
@@ -574,7 +581,7 @@ struct SessionKeyData {
     std::string session_id;
     std::string key;
     std::string iv;
-    bool valid;
+    bool valid = false;  // Initialize to false by default
 };
 
 SessionKeyData ParseJWTToken(const std::string& token) {
@@ -613,7 +620,7 @@ SessionKeyData ParseJWTToken(const std::string& token) {
             g_generalLogger.log(L"JWT token missing required fields");
         }
 
-    } catch (const std::exception& e) {
+    } catch (const std::exception&) {
         g_generalLogger.log(L"Failed to parse JWT payload");
     }
 
@@ -953,6 +960,17 @@ void BackgroundLicenseCheckThread() {
             g_successLogger.recordSuccess();
         }
     }
+}
+
+void LaunchAndInject() {
+    // TODO: Implement process launching and DLL injection
+    // This function should:
+    // 1. Launch the target process (Config::TARGET_PROCESS)
+    // 2. Wait for process to initialize
+    // 3. Inject DLL (Config::TARGET_DLL) using InjectDLL()
+    // 4. Monitor injection success
+
+    g_generalLogger.log(L"LaunchAndInject: Not yet implemented");
 }
 
 void CheckAuditionProcessThread() {
