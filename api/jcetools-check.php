@@ -26,12 +26,15 @@ require_once __DIR__ . '/../vendor/autoload.php';
 require_once __DIR__ . '/utils/RateLimiter.php';
 require_once __DIR__ . '/utils/TokenManager.php';
 
-// Load environment variables
+// Load environment variables - FIXED PATH
 try {
+    // __DIR__ = /path/to/api
+    // __DIR__ . '/..' = /path/to/ (where .env is)
     $dotenv = Dotenv\Dotenv::createImmutable(__DIR__ . '/..');
     $dotenv->load();
 } catch (Exception $e) {
     http_response_code(500);
+    error_log("ENV Load Error: " . $e->getMessage());
     die(json_encode(["status" => "error", "message" => "Server configuration error."]));
 }
 
