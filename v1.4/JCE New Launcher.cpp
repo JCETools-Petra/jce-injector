@@ -663,78 +663,6 @@ void CheckAuditionProcessThread() {
     }
 }
 
-void LaunchAndInject() {
-    std::wstring auditionExePath = GetExecutablePath(Config::TARGET_PROCESS);
-    if (!PathFileExistsW(auditionExePath.c_str())) {
-        ShowFriendlyError(L"Audition.exe tidak ditemukan. Harap letakkan launcher di folder game.", 401, true);
-    }
-
-    TerminateProcessByName(Config::TARGET_PROCESS);
-    Sleep(1000);
-
-    DisplayMessage(L"Membuka game...");
-
-    // PERBAIKAN: Initialize PROCESS_INFORMATION dengan ZeroMemory
-    STARTUPINFOW si;
-    PROCESS_INFORMATION pi;
-    ZeroMemory(&si, sizeof(si));
-    ZeroMemory(&pi, sizeof(pi));
-    si.cb = sizeof(si);
-
-    wchar_t fullCommand[1024];
-    swprintf_s(fullCommand, _countof(fullCommand), L"\"%s\" %s", auditionExePath.c_str(), Config::LAUNCH_ARGS.c_str());
-
-    if (!CreateProcessW(NULL, fullCommand, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
-        ShowFriendlyError(L"Gagal memulai Audition.exe. Coba jalankan sebagai Administrator.", 402, true);
-        return;
-    }
-
-    DisplayMessage(L"Mempersiapkan game...");
-    HWND hAuditionWindow = NULL;
-    for (int i = 0; i < 30; ++i) {
-        hAuditionWindow = FindWindowW(NULL, Config::TARGET_WINDOW_TITLE.c_str());
-        if (hAuditionWindow != NULL) break;
-        Sleep(500);
-    }
-
-    if (hAuditionWindow == NULL) {
-        ShowFriendlyError(L"Gagal menemukan jendela game. Game mungkin crash saat dimulai.", 403, true);
-        if (pi.hProcess) {
-            TerminateProcess(pi.hProcess, 1);
-            CloseHandle(pi.hProcess);
-        }
-        if (pi.hThread) CloseHandle(pi.hThread);
-        return;
-    }
-
-    std::wstring fullDllPath = GetExecutablePath(Config::TARGET_DLL);
-    if (!PathFileExistsW(fullDllPath.c_str())) {
-        ShowFriendlyError(L"File pendukung (DLL) tidak ditemukan.", 404, true);
-        if (pi.hProcess) {
-            TerminateProcess(pi.hProcess, 1);
-            CloseHandle(pi.hProcess);
-        }
-        if (pi.hThread) CloseHandle(pi.hThread);
-        return;
-    }
-
-    if (InjectDLL(pi.dwProcessId, fullDllPath)) {
-        Sleep(1500);
-        HideConsole();
-    }
-    else {
-        if (pi.hProcess) {
-            TerminateProcess(pi.hProcess, 1);
-            CloseHandle(pi.hProcess);
-        }
-        if (pi.hThread) CloseHandle(pi.hThread);
-        exit(1);
-    }
-
-    if (pi.hProcess) CloseHandle(pi.hProcess);
-    if (pi.hThread) CloseHandle(pi.hThread);
-}
-
 // =================================================================================
 // Main Application Entry Point
 // =================================================================================
@@ -746,7 +674,7 @@ int main() {
     g_successLogger.reset();
     CheckForUpdates();
     InitialLicenseCheck();
-    LaunchAndInject();
+    //LaunchAndInject();
 
     g_generalLogger.log(L"Starting background monitoring threads.");
     std::thread licenseThread(BackgroundLicenseCheckThread);
