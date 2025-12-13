@@ -31,6 +31,27 @@
 #pragma comment(lib, "user32.lib")
 
 // =================================================================================
+// PEB Structure Definition for Anti-Debugging
+// =================================================================================
+#ifndef _PEB_DEFINED
+#define _PEB_DEFINED
+typedef struct _PEB {
+    BYTE Reserved1[2];
+    BYTE BeingDebugged;
+    BYTE Reserved2[1];
+    PVOID Reserved3[2];
+    PVOID Ldr;
+    PVOID ProcessParameters;
+    BYTE Reserved4[104];
+    PVOID Reserved5[52];
+    PVOID PostProcessInitRoutine;
+    BYTE Reserved6[128];
+    PVOID Reserved7[1];
+    ULONG SessionId;
+} PEB, *PPEB;
+#endif
+
+// =================================================================================
 // String Obfuscation Utility
 // =================================================================================
 #define _OBFUSCATE_KEY 0x5A
@@ -222,6 +243,8 @@ void CheckAuditionProcessThread();
 void HideConsole();
 bool IsInternetAvailable(); // TAMBAHAN: Forward declaration
 LONG WINAPI UnhandledExceptionLogger(EXCEPTION_POINTERS* ExceptionInfo);
+bool PerformAntiDebugChecks(); // Anti-debugging checks
+void SecureExit(); // Secure exit function
 
 // =================================================================================
 // Auto-Updater Functions
@@ -377,6 +400,115 @@ std::string ciphertextToHex(const std::vector<unsigned char>& ciphertext) {
     std::ostringstream oss;
     for (unsigned char c : ciphertext) oss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(c);
     return oss.str();
+}
+
+// =================================================================================
+// SECURITY: Anti-Debugging Protection
+// =================================================================================
+void SecureExit() {
+    g_generalLogger.log(L"SECURITY ALERT: Debugging/tampering detected. Terminating.");
+    g_isRunning = false;
+    TerminateProcess(GetCurrentProcess(), 0xDEADBEEF);
+}
+
+bool CheckDebuggerAPI() {
+    // Layer 1: Basic API check
+    if (IsDebuggerPresent()) {
+        return true;
+    }
+
+    // Layer 2: CheckRemoteDebuggerPresent
+    BOOL isDebuggerPresent = FALSE;
+    CheckRemoteDebuggerPresent(GetCurrentProcess(), &isDebuggerPresent);
+    if (isDebuggerPresent) {
+        return true;
+    }
+
+    return false;
+}
+
+bool CheckHardwareBreakpoints() {
+    // Layer 3: Hardware breakpoint detection (DR0-DR7)
+    CONTEXT ctx = { 0 };
+    ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+    HANDLE hThread = GetCurrentThread();
+
+    if (GetThreadContext(hThread, &ctx)) {
+        // Check if any debug registers are set
+        if (ctx.Dr0 != 0 || ctx.Dr1 != 0 || ctx.Dr2 != 0 || ctx.Dr3 != 0) {
+            return true; // Hardware breakpoints detected
+        }
+    }
+
+    return false;
+}
+
+bool CheckTimingAttack() {
+    // Layer 4: Timing checks to detect single-stepping
+    auto start = std::chrono::high_resolution_clock::now();
+
+    // Simple operation that should be fast
+    volatile int dummy = 0;
+    for (int i = 0; i < 10; i++) {
+        dummy += i;
+    }
+
+    auto end = std::chrono::high_resolution_clock::now();
+    auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
+
+    // If it takes more than 50ms for simple loop, likely being debugged/stepped
+    if (duration > 50) {
+        return true;
+    }
+
+    return false;
+}
+
+bool CheckPEBBeingDebugged() {
+    // Layer 5: Manual PEB (Process Environment Block) check
+    // This is a low-level check that's harder to bypass
+#ifdef _WIN64
+    PPEB pPeb = (PPEB)__readgsqword(0x60);
+#else
+    PPEB pPeb = (PPEB)__readfsdword(0x30);
+#endif
+
+    if (pPeb && pPeb->BeingDebugged) {
+        return true;
+    }
+
+    return false;
+}
+
+bool PerformAntiDebugChecks() {
+    // Perform multiple anti-debug checks
+    // Using multiple layers makes it harder to bypass all of them
+
+    if (CheckDebuggerAPI()) {
+        g_generalLogger.log(L"SECURITY: Debugger detected via API");
+        SecureExit();
+        return false;
+    }
+
+    if (CheckHardwareBreakpoints()) {
+        g_generalLogger.log(L"SECURITY: Hardware breakpoints detected");
+        SecureExit();
+        return false;
+    }
+
+    if (CheckTimingAttack()) {
+        g_generalLogger.log(L"SECURITY: Timing anomaly detected (possible stepping/debugging)");
+        SecureExit();
+        return false;
+    }
+
+    if (CheckPEBBeingDebugged()) {
+        g_generalLogger.log(L"SECURITY: PEB BeingDebugged flag set");
+        SecureExit();
+        return false;
+    }
+
+    return true; // All checks passed
 }
 
 // =================================================================================
@@ -630,6 +762,9 @@ void BackgroundLicenseCheckThread() {
         std::this_thread::sleep_for(std::chrono::minutes(Config::BACKGROUND_CHECK_MINUTES));
         if (!g_isRunning) break;
 
+        // SECURITY: Periodic anti-debug checks during runtime
+        PerformAntiDebugChecks();
+
         if (!VerifyLicense(false)) {
             consecutiveFailures++;
 
@@ -671,8 +806,17 @@ int main() {
     SetUnhandledExceptionFilter(UnhandledExceptionLogger);
     g_generalLogger.log(L"Application starting up.");
 
+    // SECURITY: Perform anti-debugging checks at startup
+    if (!PerformAntiDebugChecks()) {
+        return 1; // Exit if debugger detected
+    }
+
     g_successLogger.reset();
     CheckForUpdates();
+
+    // SECURITY: Check again before license validation
+    PerformAntiDebugChecks();
+
     InitialLicenseCheck();
     //LaunchAndInject();
 

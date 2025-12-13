@@ -12,6 +12,23 @@
 
 std::string getCurrentDate();
 
+// Fungsi untuk mendapatkan Volume Serial Number dari drive saat ini
+DWORD GetVolumeSerialNumberFromCurrentDrive() {
+    char modulePath[MAX_PATH];
+    if (GetModuleFileNameA(NULL, modulePath, MAX_PATH) == 0) return 0;
+    std::string drivePath = std::string(1, modulePath[0]) + ":\\";
+    DWORD serialNumber = 0;
+    GetVolumeInformationA(drivePath.c_str(), NULL, 0, &serialNumber, NULL, NULL, NULL, 0);
+    return serialNumber;
+}
+
+// Fungsi untuk convert DWORD ke string
+std::string ConvertToString(DWORD value) {
+    std::ostringstream oss;
+    oss << value;
+    return oss.str();
+}
+
 // Fungsi untuk menghitung jumlah hari antara dua tanggal
 int calculateDaysLeft(const std::string& dateTime, const std::string& expirationDate) {
     std::istringstream currentDateStream(dateTime);
@@ -74,9 +91,19 @@ int WEBCHECK(const wchar_t* url) {
             continue;
         }
 
+        std::string serverHWID = line.substr(0, delimiterPos);
         std::string expirationDate = line.substr(delimiterPos + 1);
 
-        // Validasi tanggal saja (abaikan HWID)
+        // PERBAIKAN KEAMANAN: Dapatkan HWID lokal untuk validasi
+        DWORD localHWID = GetVolumeSerialNumberFromCurrentDrive();
+        std::string localHWIDStr = ConvertToString(localHWID);
+
+        // CRITICAL FIX: Validasi HWID harus match SEBELUM cek tanggal
+        if (serverHWID != localHWIDStr) {
+            continue; // HWID tidak match, skip ke line berikutnya
+        }
+
+        // Setelah HWID match, baru validasi tanggal
         int daysLeft = calculateDaysLeft(currentDate, expirationDate);
         if (daysLeft >= 0) {
             AllocConsole();
