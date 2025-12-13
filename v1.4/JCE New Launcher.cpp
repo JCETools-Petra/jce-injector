@@ -530,6 +530,104 @@ bool IsInternetAvailable() {
 }
 
 // =================================================================================
+// JWT Token Parsing Utilities
+// =================================================================================
+std::string base64UrlDecode(const std::string& input) {
+    std::string base64 = input;
+
+    // Replace URL-safe characters with standard base64
+    for (char& c : base64) {
+        if (c == '-') c = '+';
+        if (c == '_') c = '/';
+    }
+
+    // Add padding if needed
+    while (base64.length() % 4 != 0) {
+        base64 += '=';
+    }
+
+    // Base64 decode
+    static const std::string base64_chars =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        "abcdefghijklmnopqrstuvwxyz"
+        "0123456789+/";
+
+    std::string decoded;
+    std::vector<int> T(256, -1);
+    for (int i = 0; i < 64; i++) T[base64_chars[i]] = i;
+
+    int val = 0, valb = -8;
+    for (unsigned char c : base64) {
+        if (T[c] == -1) break;
+        val = (val << 6) + T[c];
+        valb += 6;
+        if (valb >= 0) {
+            decoded.push_back(char((val >> valb) & 0xFF));
+            valb -= 8;
+        }
+    }
+
+    return decoded;
+}
+
+struct SessionKeyData {
+    std::string session_id;
+    std::string key;
+    std::string iv;
+    bool valid;
+};
+
+SessionKeyData ParseJWTToken(const std::string& token) {
+    SessionKeyData data;
+    data.valid = false;
+
+    // JWT format: header.payload.signature
+    size_t firstDot = token.find('.');
+    size_t secondDot = token.find('.', firstDot + 1);
+
+    if (firstDot == std::string::npos || secondDot == std::string::npos) {
+        g_generalLogger.log(L"Invalid JWT format");
+        return data;
+    }
+
+    // Extract payload (between first and second dot)
+    std::string payloadEncoded = token.substr(firstDot + 1, secondDot - firstDot - 1);
+
+    try {
+        // Decode base64url payload
+        std::string payloadJson = base64UrlDecode(payloadEncoded);
+
+        // Parse JSON
+        auto payload = nlohmann::json::parse(payloadJson);
+
+        // Extract session data
+        data.session_id = payload.value("session_id", "");
+        data.key = payload.value("key", "");
+        data.iv = payload.value("iv", "");
+
+        // Validate
+        if (!data.session_id.empty() && !data.key.empty() && !data.iv.empty()) {
+            data.valid = true;
+            g_generalLogger.log(L"JWT token parsed successfully");
+        } else {
+            g_generalLogger.log(L"JWT token missing required fields");
+        }
+
+    } catch (const std::exception& e) {
+        g_generalLogger.log(L"Failed to parse JWT payload");
+    }
+
+    return data;
+}
+
+void hexToBytes(const std::string& hex, unsigned char* bytes, size_t maxLen) {
+    for (size_t i = 0; i < hex.length() && i < maxLen * 2; i += 2) {
+        std::string byteString = hex.substr(i, 2);
+        bytes[i / 2] = (unsigned char)strtol(byteString.c_str(), nullptr, 16);
+    }
+}
+
+// =================================================================================
 // FUNGSI BARU: Request Session Key dari Server
 // =================================================================================
 std::string RequestSessionKey() {
@@ -750,6 +848,13 @@ bool VerifyLicense(bool isInitialCheck) {
         return false;
     }
 
+    // SECURITY ENHANCEMENT: Parse JWT to extract dynamic encryption keys
+    SessionKeyData sessionData = ParseJWTToken(sessionToken);
+    if (!sessionData.valid) {
+        if (isInitialCheck) ShowFriendlyError(L"Session token tidak valid.", 100, true);
+        return false;
+    }
+
     DWORD hwid_val = GetVolumeSerialNumberFromCurrentDrive();
     if (hwid_val == 0) {
         if (isInitialCheck) ShowFriendlyError(L"Tidak dapat mengambil Hardware ID Anda.", 101, true);
@@ -757,11 +862,15 @@ bool VerifyLicense(bool isInitialCheck) {
     }
     std::string plaintext = ConvertToString(hwid_val);
 
-    // TODO: Parse JWT token to get dynamic key/IV from session
-    // For now, still using static key/IV for compatibility
-    // This should be updated to extract key/IV from JWT payload
-    unsigned char key[32] = { 0x4A, 0x43, 0x45, 0x54, 0x4F, 0x4F, 0x4C, 0x53, 0x2D, 0x31, 0x38, 0x33, 0x30 };
-    unsigned char iv[AES_BLOCK_SIZE] = { 0x12, 0x34, 0x56, 0x78, 0x90, 0xAB, 0xCD, 0xEF, 0x12, 0x34, 0x56, 0x78 };
+    // SECURITY FIX: Use DYNAMIC keys from session token (NOT hardcoded!)
+    unsigned char key[32] = { 0 };
+    unsigned char iv[AES_BLOCK_SIZE] = { 0 };
+
+    // Convert hex strings from JWT to binary
+    hexToBytes(sessionData.key, key, 32);
+    hexToBytes(sessionData.iv, iv, AES_BLOCK_SIZE);
+
+    g_generalLogger.log(L"Using dynamic encryption keys from session");
 
     std::vector<unsigned char> ciphertext;
     if (!encrypt(plaintext, key, iv, ciphertext)) {
