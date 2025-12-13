@@ -89,7 +89,7 @@ struct Config {
     static const std::string VERSION_URL;
     static const std::string UPDATE_URL;
     static const std::string API_URL;
-    static const std::string API_KEY;
+    static const std::string SESSION_KEY_URL;
     static const std::wstring TARGET_PROCESS;
     static const std::wstring TARGET_DLL;
     static const std::wstring LAUNCH_ARGS;
@@ -110,7 +110,7 @@ const std::string Config::CURRENT_VERSION = "1.1";
 const std::string Config::VERSION_URL = OBFUSCATE("https://jcetools.my.id/api/version.txt");
 const std::string Config::UPDATE_URL = OBFUSCATE("https://jcetools.my.id/api/JCE_Launcher_v1.0.exe");
 const std::string Config::API_URL = OBFUSCATE("https://jcetools.my.id/api/jcetools-check.php");
-const std::string Config::API_KEY = OBFUSCATE("JCE-TOOLS-8274827490142820785613720428042187");
+const std::string Config::SESSION_KEY_URL = OBFUSCATE("https://jcetools.my.id/api/auth/get-session-key.php");
 const std::wstring Config::TARGET_PROCESS = OBFUSCATE(L"Audition.exe");
 const std::wstring Config::TARGET_DLL = OBFUSCATE(L"jcetools.dll");
 const std::wstring Config::TARGET_WINDOW_TITLE = OBFUSCATE(L"Audition");
@@ -530,9 +530,151 @@ bool IsInternetAvailable() {
 }
 
 // =================================================================================
-// FUNGSI DIPERBAIKI: SendHWIDRequest dengan Retry Mechanism
+// JWT Token Parsing Utilities
 // =================================================================================
-std::string SendHWIDRequestWithRetry(const std::string& encryptedHwid, int maxRetries = Config::MAX_RETRY_ATTEMPTS) {
+std::string base64UrlDecode(const std::string& input) {
+    std::string base64 = input;
+
+    // Replace URL-safe characters with standard base64
+    for (char& c : base64) {
+        if (c == '-') c = '+';
+        if (c == '_') c = '/';
+    }
+
+    // Add padding if needed
+    while (base64.length() % 4 != 0) {
+        base64 += '=';
+    }
+
+    // Base64 decode
+    static const std::string base64_chars =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        "abcdefghijklmnopqrstuvwxyz"
+        "0123456789+/";
+
+    std::string decoded;
+    std::vector<int> T(256, -1);
+    for (int i = 0; i < 64; i++) T[base64_chars[i]] = i;
+
+    int val = 0, valb = -8;
+    for (unsigned char c : base64) {
+        if (T[c] == -1) break;
+        val = (val << 6) + T[c];
+        valb += 6;
+        if (valb >= 0) {
+            decoded.push_back(char((val >> valb) & 0xFF));
+            valb -= 8;
+        }
+    }
+
+    return decoded;
+}
+
+struct SessionKeyData {
+    std::string session_id;
+    std::string key;
+    std::string iv;
+    bool valid;
+};
+
+SessionKeyData ParseJWTToken(const std::string& token) {
+    SessionKeyData data;
+    data.valid = false;
+
+    // JWT format: header.payload.signature
+    size_t firstDot = token.find('.');
+    size_t secondDot = token.find('.', firstDot + 1);
+
+    if (firstDot == std::string::npos || secondDot == std::string::npos) {
+        g_generalLogger.log(L"Invalid JWT format");
+        return data;
+    }
+
+    // Extract payload (between first and second dot)
+    std::string payloadEncoded = token.substr(firstDot + 1, secondDot - firstDot - 1);
+
+    try {
+        // Decode base64url payload
+        std::string payloadJson = base64UrlDecode(payloadEncoded);
+
+        // Parse JSON
+        auto payload = nlohmann::json::parse(payloadJson);
+
+        // Extract session data
+        data.session_id = payload.value("session_id", "");
+        data.key = payload.value("key", "");
+        data.iv = payload.value("iv", "");
+
+        // Validate
+        if (!data.session_id.empty() && !data.key.empty() && !data.iv.empty()) {
+            data.valid = true;
+            g_generalLogger.log(L"JWT token parsed successfully");
+        } else {
+            g_generalLogger.log(L"JWT token missing required fields");
+        }
+
+    } catch (const std::exception& e) {
+        g_generalLogger.log(L"Failed to parse JWT payload");
+    }
+
+    return data;
+}
+
+void hexToBytes(const std::string& hex, unsigned char* bytes, size_t maxLen) {
+    for (size_t i = 0; i < hex.length() && i < maxLen * 2; i += 2) {
+        std::string byteString = hex.substr(i, 2);
+        bytes[i / 2] = (unsigned char)strtol(byteString.c_str(), nullptr, 16);
+    }
+}
+
+// =================================================================================
+// FUNGSI BARU: Request Session Key dari Server
+// =================================================================================
+std::string RequestSessionKey() {
+    CURL* curl = curl_easy_init();
+    if (!curl) {
+        g_generalLogger.log(L"Failed to initialize CURL for session key request");
+        return "";
+    }
+
+    std::string response;
+
+    curl_easy_setopt(curl, CURLOPT_URL, Config::SESSION_KEY_URL.c_str());
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, ""); // Empty POST
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, Config::CONNECT_TIMEOUT);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, Config::REQUEST_TIMEOUT);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_cleanup(curl);
+
+    if (res != CURLE_OK) {
+        g_generalLogger.log(L"Failed to request session key: " + std::wstring(curl_easy_strerror(res), curl_easy_strerror(res) + strlen(curl_easy_strerror(res))));
+        return "";
+    }
+
+    try {
+        auto jsonResponse = nlohmann::json::parse(response);
+        if (jsonResponse.value("status", "") == "success") {
+            std::string sessionToken = jsonResponse.value("session_token", "");
+            g_generalLogger.log(L"Session key obtained successfully");
+            return sessionToken;
+        }
+    } catch (const nlohmann::json::parse_error&) {
+        g_generalLogger.log(L"Failed to parse session key response");
+    }
+
+    return "";
+}
+
+// =================================================================================
+// FUNGSI DIPERBAIKI: SendHWIDRequest dengan Retry Mechanism + Session Token
+// =================================================================================
+std::string SendHWIDRequestWithRetry(const std::string& encryptedHwid, const std::string& sessionToken, int maxRetries = Config::MAX_RETRY_ATTEMPTS) {
     for (int attempt = 1; attempt <= maxRetries; ++attempt) {
         CURL* curl = curl_easy_init();
         if (!curl) {
@@ -558,8 +700,9 @@ std::string SendHWIDRequestWithRetry(const std::string& encryptedHwid, int maxRe
 
         struct curl_slist* headers = NULL;
         headers = curl_slist_append(headers, "Content-Type: application/json");
-        std::string apiKeyHeader = "X-API-Key: " + Config::API_KEY;
-        headers = curl_slist_append(headers, apiKeyHeader.c_str());
+        // SECURITY FIX: Use session token instead of hardcoded API key
+        std::string authHeader = "Authorization: Bearer " + sessionToken;
+        headers = curl_slist_append(headers, authHeader.c_str());
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
 
         CURLcode res = curl_easy_perform(curl);
@@ -698,14 +841,37 @@ LONG WINAPI UnhandledExceptionLogger(EXCEPTION_POINTERS* ExceptionInfo) {
 // Core Application Logic
 // =================================================================================
 bool VerifyLicense(bool isInitialCheck) {
+    // SECURITY: Request session token from server
+    std::string sessionToken = RequestSessionKey();
+    if (sessionToken.empty()) {
+        if (isInitialCheck) ShowFriendlyError(L"Tidak dapat mendapatkan session key dari server.", 100, true);
+        return false;
+    }
+
+    // SECURITY ENHANCEMENT: Parse JWT to extract dynamic encryption keys
+    SessionKeyData sessionData = ParseJWTToken(sessionToken);
+    if (!sessionData.valid) {
+        if (isInitialCheck) ShowFriendlyError(L"Session token tidak valid.", 100, true);
+        return false;
+    }
+
     DWORD hwid_val = GetVolumeSerialNumberFromCurrentDrive();
     if (hwid_val == 0) {
         if (isInitialCheck) ShowFriendlyError(L"Tidak dapat mengambil Hardware ID Anda.", 101, true);
         return false;
     }
     std::string plaintext = ConvertToString(hwid_val);
-    unsigned char key[32] = { 0x4A, 0x43, 0x45, 0x54, 0x4F, 0x4F, 0x4C, 0x53, 0x2D, 0x31, 0x38, 0x33, 0x30 };
-    unsigned char iv[AES_BLOCK_SIZE] = { 0x12, 0x34, 0x56, 0x78, 0x90, 0xAB, 0xCD, 0xEF, 0x12, 0x34, 0x56, 0x78 };
+
+    // SECURITY FIX: Use DYNAMIC keys from session token (NOT hardcoded!)
+    unsigned char key[32] = { 0 };
+    unsigned char iv[AES_BLOCK_SIZE] = { 0 };
+
+    // Convert hex strings from JWT to binary
+    hexToBytes(sessionData.key, key, 32);
+    hexToBytes(sessionData.iv, iv, AES_BLOCK_SIZE);
+
+    g_generalLogger.log(L"Using dynamic encryption keys from session");
+
     std::vector<unsigned char> ciphertext;
     if (!encrypt(plaintext, key, iv, ciphertext)) {
         if (isInitialCheck) ShowFriendlyError(L"Terjadi kesalahan keamanan lokal saat enkripsi data.", 102, true);
@@ -713,7 +879,8 @@ bool VerifyLicense(bool isInitialCheck) {
     }
     std::string encryptedString = ciphertextToHex(ciphertext);
 
-    std::string response = SendHWIDRequestWithRetry(encryptedString);
+    // SECURITY FIX: Pass session token to request
+    std::string response = SendHWIDRequestWithRetry(encryptedString, sessionToken);
 
     if (response.empty()) {
         if (isInitialCheck) {
