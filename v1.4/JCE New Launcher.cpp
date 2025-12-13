@@ -89,7 +89,7 @@ struct Config {
     static const std::string VERSION_URL;
     static const std::string UPDATE_URL;
     static const std::string API_URL;
-    static const std::string API_KEY;
+    static const std::string SESSION_KEY_URL;
     static const std::wstring TARGET_PROCESS;
     static const std::wstring TARGET_DLL;
     static const std::wstring LAUNCH_ARGS;
@@ -110,7 +110,7 @@ const std::string Config::CURRENT_VERSION = "1.1";
 const std::string Config::VERSION_URL = OBFUSCATE("https://jcetools.my.id/api/version.txt");
 const std::string Config::UPDATE_URL = OBFUSCATE("https://jcetools.my.id/api/JCE_Launcher_v1.0.exe");
 const std::string Config::API_URL = OBFUSCATE("https://jcetools.my.id/api/jcetools-check.php");
-const std::string Config::API_KEY = OBFUSCATE("JCE-TOOLS-8274827490142820785613720428042187");
+const std::string Config::SESSION_KEY_URL = OBFUSCATE("https://jcetools.my.id/api/auth/get-session-key.php");
 const std::wstring Config::TARGET_PROCESS = OBFUSCATE(L"Audition.exe");
 const std::wstring Config::TARGET_DLL = OBFUSCATE(L"jcetools.dll");
 const std::wstring Config::TARGET_WINDOW_TITLE = OBFUSCATE(L"Audition");
@@ -530,9 +530,53 @@ bool IsInternetAvailable() {
 }
 
 // =================================================================================
-// FUNGSI DIPERBAIKI: SendHWIDRequest dengan Retry Mechanism
+// FUNGSI BARU: Request Session Key dari Server
 // =================================================================================
-std::string SendHWIDRequestWithRetry(const std::string& encryptedHwid, int maxRetries = Config::MAX_RETRY_ATTEMPTS) {
+std::string RequestSessionKey() {
+    CURL* curl = curl_easy_init();
+    if (!curl) {
+        g_generalLogger.log(L"Failed to initialize CURL for session key request");
+        return "";
+    }
+
+    std::string response;
+
+    curl_easy_setopt(curl, CURLOPT_URL, Config::SESSION_KEY_URL.c_str());
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, ""); // Empty POST
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, Config::CONNECT_TIMEOUT);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, Config::REQUEST_TIMEOUT);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_cleanup(curl);
+
+    if (res != CURLE_OK) {
+        g_generalLogger.log(L"Failed to request session key: " + std::wstring(curl_easy_strerror(res), curl_easy_strerror(res) + strlen(curl_easy_strerror(res))));
+        return "";
+    }
+
+    try {
+        auto jsonResponse = nlohmann::json::parse(response);
+        if (jsonResponse.value("status", "") == "success") {
+            std::string sessionToken = jsonResponse.value("session_token", "");
+            g_generalLogger.log(L"Session key obtained successfully");
+            return sessionToken;
+        }
+    } catch (const nlohmann::json::parse_error&) {
+        g_generalLogger.log(L"Failed to parse session key response");
+    }
+
+    return "";
+}
+
+// =================================================================================
+// FUNGSI DIPERBAIKI: SendHWIDRequest dengan Retry Mechanism + Session Token
+// =================================================================================
+std::string SendHWIDRequestWithRetry(const std::string& encryptedHwid, const std::string& sessionToken, int maxRetries = Config::MAX_RETRY_ATTEMPTS) {
     for (int attempt = 1; attempt <= maxRetries; ++attempt) {
         CURL* curl = curl_easy_init();
         if (!curl) {
@@ -558,8 +602,9 @@ std::string SendHWIDRequestWithRetry(const std::string& encryptedHwid, int maxRe
 
         struct curl_slist* headers = NULL;
         headers = curl_slist_append(headers, "Content-Type: application/json");
-        std::string apiKeyHeader = "X-API-Key: " + Config::API_KEY;
-        headers = curl_slist_append(headers, apiKeyHeader.c_str());
+        // SECURITY FIX: Use session token instead of hardcoded API key
+        std::string authHeader = "Authorization: Bearer " + sessionToken;
+        headers = curl_slist_append(headers, authHeader.c_str());
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
 
         CURLcode res = curl_easy_perform(curl);
@@ -698,14 +743,26 @@ LONG WINAPI UnhandledExceptionLogger(EXCEPTION_POINTERS* ExceptionInfo) {
 // Core Application Logic
 // =================================================================================
 bool VerifyLicense(bool isInitialCheck) {
+    // SECURITY: Request session token from server
+    std::string sessionToken = RequestSessionKey();
+    if (sessionToken.empty()) {
+        if (isInitialCheck) ShowFriendlyError(L"Tidak dapat mendapatkan session key dari server.", 100, true);
+        return false;
+    }
+
     DWORD hwid_val = GetVolumeSerialNumberFromCurrentDrive();
     if (hwid_val == 0) {
         if (isInitialCheck) ShowFriendlyError(L"Tidak dapat mengambil Hardware ID Anda.", 101, true);
         return false;
     }
     std::string plaintext = ConvertToString(hwid_val);
+
+    // TODO: Parse JWT token to get dynamic key/IV from session
+    // For now, still using static key/IV for compatibility
+    // This should be updated to extract key/IV from JWT payload
     unsigned char key[32] = { 0x4A, 0x43, 0x45, 0x54, 0x4F, 0x4F, 0x4C, 0x53, 0x2D, 0x31, 0x38, 0x33, 0x30 };
     unsigned char iv[AES_BLOCK_SIZE] = { 0x12, 0x34, 0x56, 0x78, 0x90, 0xAB, 0xCD, 0xEF, 0x12, 0x34, 0x56, 0x78 };
+
     std::vector<unsigned char> ciphertext;
     if (!encrypt(plaintext, key, iv, ciphertext)) {
         if (isInitialCheck) ShowFriendlyError(L"Terjadi kesalahan keamanan lokal saat enkripsi data.", 102, true);
@@ -713,7 +770,8 @@ bool VerifyLicense(bool isInitialCheck) {
     }
     std::string encryptedString = ciphertextToHex(ciphertext);
 
-    std::string response = SendHWIDRequestWithRetry(encryptedString);
+    // SECURITY FIX: Pass session token to request
+    std::string response = SendHWIDRequestWithRetry(encryptedString, sessionToken);
 
     if (response.empty()) {
         if (isInitialCheck) {
