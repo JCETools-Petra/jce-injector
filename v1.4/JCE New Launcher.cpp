@@ -37,6 +37,13 @@
 #pragma comment(lib, "crypt32.lib")
 #pragma comment(lib, "normaliz.lib")
 
+// Debug CRT Library - Only needed for Debug builds
+#ifdef _DEBUG
+    #pragma comment(lib, "msvcrtd.lib")  // Debug CRT
+#else
+    #pragma comment(lib, "msvcrt.lib")   // Release CRT
+#endif
+
 // =================================================================================
 // PEB Structure Definition for Anti-Debugging
 // =================================================================================
